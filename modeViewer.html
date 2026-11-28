@@ -1,0 +1,562 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Modal Results</title>
+<style>
+  :root {
+    --paper: #ffffff; --ink: #111111; --muted: #555555; --rule: #111111;
+    --hair: #c8c8c8; --grid: #e6e6e6; --fill: #d9d9d9; --sel: #efefef;
+    --x: #1b3f8b; --y: #8b1b1b;
+    --serif: "STIX Two Text", "Times New Roman", Times, Georgia, serif;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--paper); color: var(--ink);
+    font: 15px/1.45 var(--serif);
+  }
+  .page { max-width: 980px; margin: 0 auto; padding: 32px 16px 48px; }
+  header { border-bottom: 1.5px solid var(--rule); padding-bottom: 10px; margin-bottom: 24px; }
+  header h1 { font-size: 22px; font-weight: normal; margin: 0 0 4px; letter-spacing: .01em; }
+  header .meta {
+    display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px;
+    color: var(--muted); font-size: 14px;
+  }
+  h2 { font-size: 17px; font-weight: bold; margin: 28px 0 10px; }
+  h2 .num { display: inline-block; min-width: 1.8em; }
+  figure { margin: 12px 0 20px; }
+  figcaption { font-size: 14px; margin-top: 6px; }
+  figcaption b { font-weight: bold; }
+  canvas { display: block; width: 100%; border: 1px solid var(--hair); touch-action: none; }
+  #rotor { height: 210px; }
+  #shape { height: 280px; }
+  #view3d { height: 360px; cursor: move; }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; font-variant-numeric: tabular-nums; }
+  caption { caption-side: top; text-align: left; font-size: 14px; margin-bottom: 6px; }
+  thead th { border-top: 1.5px solid var(--rule); border-bottom: 1px solid var(--rule); }
+  tbody tr:last-child td { border-bottom: 1.5px solid var(--rule); }
+  th, td { padding: 4px 10px; text-align: right; font-weight: normal; }
+  th:first-child, td:first-child, .l { text-align: left; }
+  #modeTable tbody tr { cursor: pointer; }
+  #modeTable tbody tr:hover { background: var(--sel); }
+  #modeTable tbody tr.active { background: var(--sel); font-weight: bold; }
+  .tables { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+  @media (max-width: 720px) { .tables { grid-template-columns: 1fr; } }
+  .controls {
+    display: flex; flex-wrap: wrap; gap: 6px 20px; align-items: center;
+    font-size: 14px; margin-top: 8px;
+  }
+  .controls input[type=range] { width: 110px; vertical-align: middle; }
+  button, .file {
+    font: 14px var(--serif); color: var(--ink); background: var(--paper);
+    border: 1px solid var(--ink); border-radius: 0; padding: 2px 10px; cursor: pointer;
+  }
+  .file input { display: none; }
+  #empty { color: var(--muted); padding: 40px 0; }
+  .note { color: var(--muted); font-size: 13px; }
+  .hidden { display: none !important; }
+  @media print { .controls, .file { display: none; } canvas { border: none; } }
+</style>
+</head>
+<body>
+<div class="page">
+<header>
+  <h1>Modal Analysis Results</h1>
+  <div class="meta">
+    <span id="meta">No results loaded.</span>
+    <label class="file">Open results file…<input id="file" type="file" accept=".json,application/json"></label>
+  </div>
+</header>
+
+<p id="empty">Run <code>./bin [modes.json]</code> and open the exported file, or drop it onto this page.</p>
+
+<div id="app" class="hidden">
+  <h2><span class="num">1</span>Rotor model</h2>
+  <figure>
+    <canvas id="rotor"></canvas>
+    <figcaption><b>Figure 1.</b> Rotor model with node numbering. Radial dimensions exaggerated
+      <span id="radScale"></span>.</figcaption>
+  </figure>
+  <div class="tables">
+    <table id="elTable"><caption><b>Table 1.</b> Shaft elements.</caption></table>
+    <table id="compTable"><caption><b>Table 2.</b> Node components.</caption></table>
+  </div>
+
+  <h2><span class="num">2</span>Natural frequencies</h2>
+  <table id="modeTable"><caption><b>Table 3.</b> Eigenvalues λ = σ + iω. Select a row to display the mode shape.</caption></table>
+
+  <h2><span class="num">3</span>Mode shape <span id="modeTitle"></span></h2>
+  <figure>
+    <canvas id="shape"></canvas>
+    <figcaption><b>Figure 2.</b> Normalised displacement along the shaft at the current phase,
+      x (solid) and y (dashed), with the amplitude envelope |φ| (dotted).</figcaption>
+  </figure>
+  <figure>
+    <canvas id="view3d"></canvas>
+    <figcaption><b>Figure 3.</b> Whirl motion in isometric projection with nodal orbits.
+      Displacements exaggerated. Drag to change viewing angle.</figcaption>
+    <div class="controls">
+      <button id="play">Pause</button>
+      <label>Amplitude <input id="amp" type="range" min="0.02" max="0.4" step="0.01" value="0.15"></label>
+      <label>Speed <input id="speed" type="range" min="0.05" max="2" step="0.05" value="0.5"></label>
+      <label><input id="orbits" type="checkbox" checked> Show orbits</label>
+    </div>
+  </figure>
+</div>
+</div>
+
+<script>
+"use strict";
+
+// Complex helpers (format: [re, im]) - - - -
+const cadd = (a, b) => [a[0] + b[0], a[1] + b[1]];
+const cscale = (a, s) => [a[0] * s, a[1] * s];
+const cabs = a => Math.hypot(a[0], a[1]);
+// Re(a * e^{i phi})
+const reRot = (a, phi) => a[0] * Math.cos(phi) - a[1] * Math.sin(phi);
+
+let data = null, modeIdx = 0, playing = true, phase = 0;
+let yaw = -0.6, pitch = 0.35;
+
+// Data preparation - - - -
+function prepare(d) {
+  const z = [0];
+  d.elements.forEach(e => z.push(z[z.length - 1] + e.length));
+  d.z = z;
+  d.length = z[z.length - 1];
+  d.maxR = Math.max(...d.elements.map(e => e.ro));
+  d.modes.forEach(m => {
+    // Whirl direction: sign of Im(conj(X) * Y), weighted over all nodes.
+    // Positive means the orbit runs x -> y. With the state-space form used
+    // (lambda^2 M - lambda Omega G + K = 0) the shaft spins y -> x, so a
+    // negative value is forward whirl (the branch stiffened by gyroscopics).
+    let w = 0, s = 0;
+    m.nodes.forEach(n => {
+      w += n.x[0] * n.y[1] - n.x[1] * n.y[0];
+      s += cabs(n.x) * cabs(n.y) + cabs(n.x) ** 2 + cabs(n.y) ** 2;
+    });
+    const r = s > 0 ? w / s : 0;
+    m.whirl = Math.abs(r) < 1e-3 ? "planar" : r < 0 ? "forward" : "backward";
+    // Dominant plane for planar modes
+    const ex = m.nodes.reduce((a, n) => a + cabs(n.x) ** 2, 0);
+    const ey = m.nodes.reduce((a, n) => a + cabs(n.y) ** 2, 0);
+    m.plane = ex >= ey ? "x" : "y";
+  });
+  return d;
+}
+
+// Hermite interpolation of the complex field along the shaft.
+// Returns samples {z, x, y} with x, y complex.
+function sampleMode(mode, perEl = 24) {
+  const out = [];
+  data.elements.forEach((el, e) => {
+    const L = el.length, a = mode.nodes[e], b = mode.nodes[e + 1];
+
+    for (let k = 0; k <= perEl; k++) {
+
+      if (e > 0 && k === 0) continue;
+      const s = k / perEl, s2 = s * s, s3 = s2 * s;
+      const N1 = 1 - 3 * s2 + 2 * s3, N2 = L * (s - 2 * s2 + s3);
+      const N3 = 3 * s2 - 2 * s3, N4 = L * (s3 - s2);
+      const f = (u, du, v, dv) =>
+        cadd(cadd(cscale(u, N1), cscale(du, N2)), cadd(cscale(v, N3), cscale(dv, N4)));
+      out.push({ z: data.z[e] + s * L, x: f(a.x, a.dx, b.x, b.dx), y: f(a.y, a.dy, b.y, b.dy) });
+    }
+  });
+  return out;
+}
+
+// Formatting - - - -
+const fmt = (v, d = 2) => v.toFixed(d);
+function sci(v) {
+  if (v === 0) return "0";
+  const e = Math.floor(Math.log10(Math.abs(v))), m = v / 10 ** e;
+  return `${m.toFixed(2)}·10<sup>${e}</sup>`;
+}
+
+// Canvas helpers - - - -
+const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const FONT = '13px "STIX Two Text", "Times New Roman", Times, serif';
+const FONT_I = 'italic ' + FONT;
+
+function setup(canvas) {
+  const dpr = window.devicePixelRatio || 1, r = canvas.getBoundingClientRect();
+  canvas.width = Math.round(r.width * dpr);
+  canvas.height = Math.round(r.height * dpr);
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = css("--paper"); ctx.fillRect(0, 0, r.width, r.height);
+  ctx.font = FONT; ctx.fillStyle = ctx.strokeStyle = css("--ink");
+  ctx.textAlign = "left"; ctx.textBaseline = "alphabetic";
+  return { ctx, w: r.width, h: r.height };
+}
+
+function polyline(ctx, pts) {
+  ctx.beginPath();
+  pts.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]));
+  ctx.stroke();
+}
+
+// Fixed support symbol: triangle on a hatched ground line, apex at (x, y)
+function support(ctx, x, y, size = 10) {
+  ctx.strokeStyle = css("--ink"); ctx.lineWidth = 1;
+  const base = y + size * 1.4;
+  ctx.fillStyle = css("--paper");
+  ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x - size, base); ctx.lineTo(x + size, base); ctx.closePath();
+  ctx.fill(); ctx.stroke();
+  polyline(ctx, [[x - size * 1.5, base], [x + size * 1.5, base]]);
+  for (let k = -size * 1.5; k < size * 1.5; k += 4)
+    polyline(ctx, [[x + k + 4, base], [x + k, base + 5]]);
+}
+
+function arrowHead(ctx, x, y, dir) {
+  ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x - 7 * dir, y - 3); ctx.lineTo(x - 7 * dir, y + 3); ctx.closePath();
+  ctx.fill();
+}
+
+// Figure 1: rotor schematic  - - - -
+function zAxis(w) {
+  const pad = 56;
+  return { pad, sx: z => pad + (z / data.length) * (w - 2 * pad) };
+}
+
+function drawRotor() {
+  const { ctx, w, h } = setup(document.getElementById("rotor"));
+  const { sx } = zAxis(w), mid = 92;
+  const rs = 26 / data.maxR; // radial exaggeration [px/m]
+  const axialPx = (w - 2 * zAxis(w).pad) / data.length;
+  document.getElementById("radScale").textContent =
+    `(factor ${Math.round(rs / axialPx)}:1)`;
+
+  // Shaft profile per element (sectioned view, hatched)
+  data.elements.forEach((el, e) => {
+    const x0 = sx(data.z[e]), x1 = sx(data.z[e + 1]);
+    const ro = el.ro * rs, ri = el.ri * rs;
+    ctx.fillStyle = css("--fill");
+    ctx.fillRect(x0, mid - ro, x1 - x0, 2 * ro);
+    if (ri > 0) { ctx.fillStyle = css("--paper"); ctx.fillRect(x0, mid - ri, x1 - x0, 2 * ri); }
+    ctx.strokeStyle = css("--ink"); ctx.lineWidth = 1;
+    ctx.strokeRect(x0, mid - ro, x1 - x0, 2 * ro);
+    if (ri > 0) {
+      polyline(ctx, [[x0, mid - ri], [x1, mid - ri]]);
+      polyline(ctx, [[x0, mid + ri], [x1, mid + ri]]);
+    }
+  });
+
+  // Centerline (dash-dot)
+  ctx.strokeStyle = css("--ink"); ctx.lineWidth = 0.75; ctx.setLineDash([12, 3, 2, 3]);
+  polyline(ctx, [[sx(0) - 16, mid], [sx(data.length) + 16, mid]]);
+  ctx.setLineDash([]);
+
+  // Discs
+  data.discs.forEach(dc => {
+    const x = sx(data.z[dc.node - 1]), R = 26 * 2.2;
+    ctx.fillStyle = css("--ink");
+    ctx.fillRect(x - 3, mid - R, 6, 2 * R);
+  });
+
+  // Bearings
+  data.bearings.forEach(br => support(ctx, sx(data.z[br.node - 1]), mid + 26 + 2));
+
+  // Node numbers in circles
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  data.z.forEach((z, i) => {
+    const x = sx(z);
+    ctx.strokeStyle = css("--hair"); ctx.lineWidth = 0.75;
+    polyline(ctx, [[x, 26], [x, mid - 26]]);
+    ctx.strokeStyle = css("--ink"); ctx.fillStyle = css("--paper");
+    ctx.beginPath(); ctx.arc(x, 16, 9, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = css("--ink"); ctx.fillText(String(i + 1), x, 16.5);
+  });
+  ctx.textBaseline = "alphabetic";
+
+  // Overall length dimension
+  const yd = h - 26, x0 = sx(0), x1 = sx(data.length);
+  ctx.strokeStyle = css("--ink"); ctx.lineWidth = 0.75;
+  polyline(ctx, [[x0, mid + 30], [x0, yd + 6]]);
+  polyline(ctx, [[x1, mid + 30], [x1, yd + 6]]);
+  polyline(ctx, [[x0, yd], [x1, yd]]);
+  ctx.fillStyle = css("--ink");
+  arrowHead(ctx, x0, yd, -1); arrowHead(ctx, x1, yd, 1);
+  const lbl = `${fmt(data.length * 1000, 1)}`;
+  const tw = ctx.measureText(lbl).width;
+  ctx.fillStyle = css("--paper"); ctx.fillRect(w / 2 - tw / 2 - 4, yd - 9, tw + 8, 16);
+  ctx.fillStyle = css("--ink"); ctx.textAlign = "center"; ctx.fillText(lbl, w / 2, yd + 4);
+  ctx.textAlign = "left";
+}
+
+// Figure 2: mode-shape plot  - - - -
+function niceTicks(max, n = 5) {
+  const step0 = max / n, mag = 10 ** Math.floor(Math.log10(step0));
+  const step = [1, 2, 2.5, 5, 10].map(f => f * mag).find(s => s >= step0);
+  const t = [];
+  for (let v = 0; v <= max + 1e-9; v += step) t.push(v);
+  return t;
+}
+
+function drawShape() {
+  const { ctx, w, h } = setup(document.getElementById("shape"));
+  const { sx } = zAxis(w), mode = data.modes[modeIdx], s = sampleMode(mode);
+  const top = 18, bot = h - 46, sy = v => (top + bot) / 2 - v * (bot - top) / 2 / 1.1;
+
+  // Frame, grid and ticks
+  ctx.lineWidth = 0.75;
+  [-1, -0.5, 0, 0.5, 1].forEach(v => {
+    ctx.strokeStyle = css("--grid"); polyline(ctx, [[sx(0), sy(v)], [sx(data.length), sy(v)]]);
+    ctx.fillStyle = css("--ink"); ctx.textAlign = "right";
+    ctx.fillText(v.toFixed(1), sx(0) - 8, sy(v) + 4);
+    ctx.strokeStyle = css("--ink"); polyline(ctx, [[sx(0), sy(v)], [sx(0) + 5, sy(v)]]);
+  });
+  ctx.textAlign = "center";
+  niceTicks(data.length * 1000).forEach(t => {
+    const x = sx(t / 1000);
+    ctx.strokeStyle = css("--grid"); polyline(ctx, [[x, top], [x, bot]]);
+    ctx.strokeStyle = css("--ink"); polyline(ctx, [[x, bot], [x, bot - 5]]);
+    ctx.fillStyle = css("--ink"); ctx.fillText(String(+t.toFixed(3)), x, bot + 16);
+  });
+  ctx.strokeStyle = css("--ink"); ctx.lineWidth = 1;
+  ctx.strokeRect(sx(0), top, sx(data.length) - sx(0), bot - top);
+  ctx.lineWidth = 0.75; polyline(ctx, [[sx(0), sy(0)], [sx(data.length), sy(0)]]);
+
+  // Axis labels
+  ctx.font = FONT; ctx.fillText("Axial position ", w / 2 - 12, h - 8);
+  ctx.font = FONT_I; ctx.fillText("z", w / 2 + 35, h - 8);
+  ctx.font = FONT; ctx.fillText("[mm]", w / 2 + 62, h - 8);
+  ctx.save(); ctx.translate(14, (top + bot) / 2); ctx.rotate(-Math.PI / 2);
+  ctx.fillText("Normalised displacement [–]", 0, 0); ctx.restore();
+
+  // Bearing locations along the lower axis
+  data.bearings.forEach(br => {
+    const x = sx(data.z[br.node - 1]);
+    ctx.fillStyle = css("--ink");
+    ctx.beginPath(); ctx.moveTo(x, bot); ctx.lineTo(x - 5, bot + 7); ctx.lineTo(x + 5, bot + 7); ctx.closePath(); ctx.stroke();
+  });
+
+  // Curves
+  const curve = (f, color, dash, width) => {
+    ctx.strokeStyle = color; ctx.lineWidth = width; ctx.setLineDash(dash);
+    polyline(ctx, s.map(p => [sx(p.z), sy(f(p))]));
+    ctx.setLineDash([]);
+  };
+  [["x", "--x", []], ["y", "--y", [7, 4]]].forEach(([c, col, dash]) => {
+    if (Math.max(...s.map(p => cabs(p[c]))) < 1e-6) return; // plane not excited
+    curve(p => cabs(p[c]), css("--muted"), [1.5, 2.5], 0.9);
+    curve(p => -cabs(p[c]), css("--muted"), [1.5, 2.5], 0.9);
+    curve(p => reRot(p[c], phase), css(col), dash, 1.6);
+  });
+
+  // Node markers
+  mode.nodes.forEach((n, i) => {
+    ["x", "y"].forEach(c => {
+      if (cabs(n[c]) < 1e-9 && Math.max(...mode.nodes.map(q => cabs(q[c]))) < 1e-6) return;
+      ctx.fillStyle = css("--paper"); ctx.strokeStyle = css("--ink"); ctx.lineWidth = 1;
+      const x = sx(data.z[i]), y = sy(reRot(n[c], phase));
+      ctx.fillRect(x - 2.5, y - 2.5, 5, 5); ctx.strokeRect(x - 2.5, y - 2.5, 5, 5);
+    });
+  });
+
+  // Legend
+  const lx = sx(data.length) - 120, ly = top + 16;
+  ctx.fillStyle = css("--paper"); ctx.fillRect(lx - 8, ly - 12, 124, 42);
+  ctx.strokeStyle = css("--ink"); ctx.lineWidth = 0.75; ctx.strokeRect(lx - 8, ly - 12, 124, 42);
+  [["x", "--x", []], ["y", "--y", [7, 4]]].forEach(([c, col, dash], k) => {
+    ctx.strokeStyle = css(col); ctx.lineWidth = 1.6; ctx.setLineDash(dash);
+    polyline(ctx, [[lx, ly + k * 18 - 4], [lx + 30, ly + k * 18 - 4]]); ctx.setLineDash([]);
+    ctx.fillStyle = css("--ink"); ctx.textAlign = "left";
+    ctx.font = FONT_I; ctx.fillText(c, lx + 38, ly + k * 18);
+    ctx.font = FONT; ctx.fillText("-direction", lx + 46, ly + k * 18);
+  });
+}
+
+// Figure 3: whirl view  - - - -
+function project(p, w, h, scale) {
+  // World: z along the shaft, x/y lateral. Rotate by yaw then pitch,
+  // followed by an orthographic projection.
+  const zc = p.z - data.length / 2;
+  const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+  const X1 = zc * cy - p.y * sy, Z1 = zc * sy + p.y * cy;
+  const Y2 = p.x * cp - Z1 * sp;
+  return [w / 2 + X1 * scale, h / 2 - Y2 * scale];
+}
+
+function draw3d() {
+  const { ctx, w, h } = setup(document.getElementById("view3d"));
+  const mode = data.modes[modeIdx], samples = sampleMode(mode);
+  const scale = (w * 0.78) / data.length;
+  const amp = parseFloat(document.getElementById("amp").value) * data.length;
+  const showOrbits = document.getElementById("orbits").checked;
+  const visR = 4 / scale;
+  const P = (z, x, y) => project({ z, x, y }, w, h, scale);
+
+  // Undeformed axis (dash-dot)
+  ctx.strokeStyle = css("--ink"); ctx.lineWidth = 0.75; ctx.setLineDash([12, 3, 2, 3]);
+  polyline(ctx, [P(-data.length * 0.04, 0, 0), P(data.length * 1.04, 0, 0)]);
+  ctx.setLineDash([]);
+
+  // Supports at the undeformed bearing positions
+  data.bearings.forEach(br => {
+    const p = P(data.z[br.node - 1], 0, 0);
+    support(ctx, p[0], p[1] + 8, 8);
+  });
+
+  // Nodal orbits
+  if (showOrbits) {
+    ctx.strokeStyle = css("--muted"); ctx.lineWidth = 0.75;
+    mode.nodes.forEach((n, i) => {
+      const pts = [];
+      for (let k = 0; k <= 72; k++) {
+        const ph = (k / 72) * 2 * Math.PI;
+        pts.push(P(data.z[i], amp * reRot(n.x, ph), amp * reRot(n.y, ph)));
+      }
+      polyline(ctx, pts);
+    });
+  }
+
+  // Deformed shaft: outlined band
+  const pts = samples.map(s => P(s.z, amp * reRot(s.x, phase), amp * reRot(s.y, phase)));
+  ctx.lineCap = "butt"; ctx.lineJoin = "round";
+  ctx.strokeStyle = css("--ink"); ctx.lineWidth = 2 * visR * scale + 2; polyline(ctx, pts);
+  ctx.strokeStyle = css("--fill"); ctx.lineWidth = 2 * visR * scale; polyline(ctx, pts);
+
+  // Discs: circles in the x-y plane at the deformed node position
+  data.discs.forEach(dc => {
+    const i = dc.node - 1, n = mode.nodes[i], R = visR * 7;
+    const cx = amp * reRot(n.x, phase), cy = amp * reRot(n.y, phase), ring = [];
+    for (let k = 0; k <= 60; k++) {
+      const t = (k / 60) * 2 * Math.PI;
+      ring.push(P(data.z[i], cx + R * Math.cos(t), cy + R * Math.sin(t)));
+    }
+    ctx.fillStyle = css("--fill"); ctx.globalAlpha = 0.7;
+    ctx.beginPath(); ring.forEach((p, k) => k ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]));
+    ctx.fill(); ctx.globalAlpha = 1;
+    ctx.strokeStyle = css("--ink"); ctx.lineWidth = 1; ctx.stroke();
+  });
+
+  // Node markers
+  mode.nodes.forEach((n, i) => {
+    const p = P(data.z[i], amp * reRot(n.x, phase), amp * reRot(n.y, phase));
+    ctx.fillStyle = css("--ink"); ctx.beginPath(); ctx.arc(p[0], p[1], 2.5, 0, 2 * Math.PI); ctx.fill();
+  });
+
+  // Coordinate triad
+  const o = [44, h - 44], c = P(data.length / 2, 0, 0), L = 28 / scale;
+  [["z", P(data.length / 2 + L, 0, 0)], ["x", P(data.length / 2, L, 0)], ["y", P(data.length / 2, 0, L)]]
+    .forEach(([lbl, q]) => {
+      const dx = q[0] - c[0], dy = q[1] - c[1];
+      ctx.strokeStyle = ctx.fillStyle = css("--ink"); ctx.lineWidth = 1;
+      polyline(ctx, [o, [o[0] + dx, o[1] + dy]]);
+      ctx.font = FONT_I; ctx.textAlign = "center";
+      ctx.fillText(lbl, o[0] + dx * 1.3, o[1] + dy * 1.3 + 4);
+    });
+  ctx.font = FONT; ctx.textAlign = "left";
+}
+
+// Tables  - - - -
+function table(el, capHtml, head, rows) {
+  el.innerHTML = `<caption>${capHtml}</caption><thead><tr>${head.map(h => `<th>${h}</th>`).join("")}</tr></thead>` +
+    `<tbody>${rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join("")}</tr>`).join("")}</tbody>`;
+}
+
+function buildTables() {
+  table(document.getElementById("elTable"), "<b>Table 1.</b> Shaft elements.",
+    ["Elem.", "Nodes", "<i>L</i> [mm]", "<i>r</i><sub>o</sub> [mm]", "<i>r</i><sub>i</sub> [mm]", "<i>ρ</i> [kg/m³]", "<i>E</i> [GPa]"],
+    data.elements.map((e, i) => [i + 1, `${i + 1}–${i + 2}`, fmt(e.length * 1000, 1), fmt(e.ro * 1000, 2),
+      fmt(e.ri * 1000, 2), fmt(e.rho, 0), fmt(e.E / 1e9, 1)]));
+
+  const comps = [
+    ...data.discs.map(d => [d.node, "Disc", `<i>m</i> = ${+d.m.toPrecision(4)} kg, <i>I</i><sub>d</sub> = ${+d.iD.toPrecision(4)}, <i>I</i><sub>p</sub> = ${+d.iP.toPrecision(4)} kg·m²`]),
+    ...data.bearings.map(b => [b.node, "Bearing", `<i>k</i><sub>xx</sub> = ${sci(b.kxx)}, <i>k</i><sub>yy</sub> = ${sci(b.kyy)} N/m`]),
+  ].sort((a, b) => a[0] - b[0]);
+  table(document.getElementById("compTable"), "<b>Table 2.</b> Node components.",
+    ["Node", "<span class=l>Type</span>", "<span class=l>Properties</span>"],
+    comps.map(c => [c[0], `<span class=l>${c[1]}</span>`, `<span class=l>${c[2]}</span>`]));
+  document.querySelectorAll("#compTable td:nth-child(n+2), #compTable th:nth-child(n+2)").forEach(td => td.style.textAlign = "left");
+
+  table(document.getElementById("modeTable"),
+    "<b>Table 3.</b> Eigenvalues <i>λ</i> = <i>σ</i> + i<i>ω</i>. Select a row to display the corresponding mode shape.",
+    ["Mode", "<i>f</i> [Hz]", "<i>ω</i> [rad/s]", "<i>σ</i> [1/s]", "<span class=l>Whirl</span>"],
+    data.modes.map((m, i) => [i + 1, fmt(m.freqHz, 3), fmt(m.lambda[1], 2), m.lambda[0].toExponential(2),
+      `<span class=l>${m.whirl === "planar" ? `planar (<i>${m.plane}</i>)` : m.whirl}</span>`]));
+  document.querySelectorAll("#modeTable td:last-child, #modeTable th:last-child").forEach(td => td.style.textAlign = "left");
+  document.querySelectorAll("#modeTable tbody tr").forEach((tr, i) => tr.onclick = () => { modeIdx = i; refresh(); });
+}
+
+function refresh() {
+  document.querySelectorAll("#modeTable tbody tr").forEach((tr, i) => tr.classList.toggle("active", i === modeIdx));
+  const m = data.modes[modeIdx];
+  document.getElementById("modeTitle").innerHTML = `- mode ${modeIdx + 1}, <i>f</i> = ${fmt(m.freqHz, 3)} Hz`;
+  drawAll();
+}
+
+function drawAll() {
+  if (!data) return;
+  drawRotor(); drawShape(); draw3d();
+}
+
+function load(text, name) {
+  try {
+    data = prepare(JSON.parse(text));
+  } catch (e) {
+    alert("Could not read file: " + e.message);
+    return;
+  }
+  if (!data.modes.length) { alert("File contains no modes."); return; }
+  document.getElementById("empty").classList.add("hidden");
+  document.getElementById("app").classList.remove("hidden");
+  document.getElementById("meta").innerHTML =
+    `${name || "modes.json"} &nbsp;|&nbsp; <i>Ω</i> = ${data.omega} rad/s &nbsp;|&nbsp; ${data.elements.length} elements, ` +
+    `${data.z.length} nodes &nbsp;|&nbsp; ${data.modes.length} modes`;
+  modeIdx = 0;
+  buildTables();
+  refresh();
+}
+
+document.getElementById("file").onchange = e => {
+  const f = e.target.files[0];
+  if (f) f.text().then(t => load(t, f.name));
+};
+document.addEventListener("dragover", e => e.preventDefault());
+document.addEventListener("drop", e => {
+  e.preventDefault();
+  const f = e.dataTransfer.files[0];
+  if (f) f.text().then(t => load(t, f.name));
+});
+// When served over http next to modes.json, load it automatically
+if (location.protocol.startsWith("http")) {
+  fetch("modes.json").then(r => r.ok ? r.text() : null).then(t => t && load(t)).catch(() => {});
+}
+
+document.getElementById("play").onclick = e => {
+  playing = !playing;
+  e.target.textContent = playing ? "Pause" : "Play";
+};
+["amp", "orbits"].forEach(id => document.getElementById(id).oninput = drawAll);
+
+// Drag to rotate the whirl view
+const v3 = document.getElementById("view3d");
+let drag = null;
+v3.addEventListener("pointerdown", e => { drag = { x: e.clientX, y: e.clientY, yaw, pitch }; v3.setPointerCapture(e.pointerId); });
+v3.addEventListener("pointermove", e => {
+  if (!drag) return;
+  yaw = drag.yaw + (e.clientX - drag.x) * 0.01;
+  pitch = Math.max(-1.5, Math.min(1.5, drag.pitch + (e.clientY - drag.y) * 0.01));
+  if (!playing) draw3d();
+});
+v3.addEventListener("pointerup", () => { drag = null; });
+
+window.addEventListener("resize", drawAll);
+
+let last = performance.now();
+function tick(now) {
+  const dt = (now - last) / 1000; last = now;
+  if (data && playing) {
+    phase = (phase + dt * 2 * Math.PI * parseFloat(document.getElementById("speed").value)) % (2 * Math.PI);
+    drawShape(); draw3d();
+  }
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+</script>
+</body>
+</html>

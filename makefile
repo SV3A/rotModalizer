@@ -8,6 +8,15 @@ else
 	CXXFLAGS = -std=c++11 -march=native -O3
 endif
 
+# Eigen headers: use ./src/Eigen if present, otherwise look for a system
+# install (e.g. `brew install eigen`). Override with EIGEN_DIR=/path/to/eigen3
+EIGEN_DIR ?= $(firstword $(wildcard /opt/homebrew/include/eigen3 \
+                                    /usr/local/include/eigen3 \
+                                    /usr/include/eigen3))
+ifneq ($(EIGEN_DIR),)
+	CXXFLAGS += -I$(EIGEN_DIR)
+endif
+
 # Mitigate "stack_not_16_byte_aligned_error" on macOS
 ifeq ($(OS), Darwin)
 ifeq ($(DEBUG), 0)

@@ -4,7 +4,7 @@
 // Initializer sets number of elements and derive from it the number of
 // D.O.F.s
 ModalAnalysis::ModalAnalysis(double omega, const ElementsMatrix& elements)
-: numEl(elements.cols()), numDof((numEl+1)*4) {
+    : numEl(elements.cols()), numDof((numEl+1)*4), elements(elements) {
   // Angular velocity
   this->omega = omega;
 
@@ -204,11 +204,117 @@ void ModalAnalysis::addNodeComponent(size_t node, Disc& disc)
 
   G(diagStart+2, diagStart+3) -= disc.iP;
   G(diagStart+3, diagStart+2) += disc.iP;
+
+  discs.push_back(std::make_pair(node, disc));
 }
 
 void ModalAnalysis::addNodeComponent(size_t node, Bearing& bearing)
 {
   K.block<4, 4>((node-1)*4, (node-1)*4) += bearing.localK;
+
+  std::array<double, 4> kDiag;
+  for (size_t i = 0; i < 4; ++i) kDiag[i] = bearing.localK(i, i);
+  bearings.push_back(std::make_pair(node, kDiag));
+}
+
+
+// Helper writing a complex number as a JSON array [re, im]
+static void writeComplex(std::ofstream& out, const std::complex<double>& c)
+{
+  out << "[" << real(c) << "," << imag(c) << "]";
+}
+
+
+void ModalAnalysis::exportModes(const std::string& filename,
+                                size_t numModes) const
+{
+  std::ofstream out(filename.c_str());
+  if (!out) {
+    std::cerr << "Could not open " << filename << " for writing" << std::endl;
+    return;
+  }
+  out.precision(10);
+
+  out << "{\n\"omega\": " << omega << ",\n";
+
+  // Shaft elements
+  out << "\"elements\": [";
+  for (size_t e = 0; e < numEl; ++e) {
+    out << (e ? "," : "") << "\n  {\"length\": " << elements(0, e)
+        << ", \"ro\": " << elements(1, e) << ", \"ri\": " << elements(2, e)
+        << ", \"rho\": " << elements(3, e) << ", \"E\": " << elements(4, e)
+        << "}";
+  }
+  out << "\n],\n";
+
+  // Discs
+  out << "\"discs\": [";
+  for (size_t i = 0; i < discs.size(); ++i) {
+    const Disc& d = discs[i].second;
+    out << (i ? "," : "") << "\n  {\"node\": " << discs[i].first
+        << ", \"m\": " << d.m << ", \"iD\": " << d.iD
+        << ", \"iP\": " << d.iP << "}";
+  }
+  out << "\n],\n";
+
+  // Bearings
+  out << "\"bearings\": [";
+  for (size_t i = 0; i < bearings.size(); ++i) {
+    const std::array<double, 4>& k = bearings[i].second;
+    out << (i ? "," : "") << "\n  {\"node\": " << bearings[i].first
+        << ", \"kxx\": " << k[0] << ", \"kyy\": " << k[1]
+        << ", \"ktx\": " << k[2] << ", \"kty\": " << k[3] << "}";
+  }
+  out << "\n],\n";
+
+  // Mode shapes. Each eigenvalue appears together with its complex conjugate;
+  // only the one with positive imaginary part is exported. The displacement
+  // part of the state vector is its second half. Per node the DOFs are (x, y,
+  // theta_x, theta_y), where dx/dz = theta_y and dy/dz = -theta_x.
+  out << "\"modes\": [";
+  size_t count = 0;
+  for (size_t m = 0; m < eigenSolution->size() && count < numModes; ++m) {
+    const std::complex<double>& lambda = std::get<0>((*eigenSolution)[m]);
+    const Eigen::VectorXcd& vec        = std::get<1>((*eigenSolution)[m]);
+
+    if (!std::isfinite(real(lambda)) || !std::isfinite(imag(lambda)) ||
+        imag(lambda) <= 0.0)
+      continue;
+
+    Eigen::VectorXcd q = vec.tail(numDof);
+
+    // Normalize so the largest translational component is 1 (real)
+    std::complex<double> ref(0.0, 0.0);
+    for (size_t n = 0; n <= numEl; ++n) {
+      for (size_t d = 0; d < 2; ++d) {
+        if (std::abs(q(4*n + d)) > std::abs(ref)) ref = q(4*n + d);
+      }
+    }
+    if (std::abs(ref) == 0.0) continue;
+    q /= ref;
+
+    out << (count ? "," : "") << "\n  {\"lambda\": ";
+
+    writeComplex(out, lambda);
+
+    out << ", \"freqHz\": " << imag(lambda)/(2.0*M_PI) << ",\n   \"nodes\": [";
+    for (size_t n = 0; n <= numEl; ++n) {
+      out << (n ? "," : "") << "\n    {\"x\": ";
+      writeComplex(out, q(4*n));
+      out << ", \"y\": ";
+      writeComplex(out, q(4*n + 1));
+      out << ", \"dx\": ";
+      writeComplex(out, q(4*n + 3));
+      out << ", \"dy\": ";
+      writeComplex(out, -q(4*n + 2));
+      out << "}";
+    }
+    out << "]}";
+    ++count;
+  }
+  out << "\n]\n}\n";
+
+  std::cout << "Exported " << count << " modes to " << filename << std::endl;
 }
 
 

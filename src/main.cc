@@ -48,6 +48,9 @@ int main(int argc, char *argv[])
   util::printEigenvalues(modAnalysis->eigenSolution, "eigenvalues", 4);
   util::printEigenvalues(modAnalysis->eigenSolution, "eigenfrequencies", 4);
 
+  // Export geometry and mode shapes
+  modAnalysis->exportModes(argc > 1 ? argv[1] : "modes.json", 8);
+
   // Cleanup
   delete mesh;
   delete modAnalysis;

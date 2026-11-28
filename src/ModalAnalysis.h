@@ -7,6 +7,9 @@
 #include <vector>
 #include <complex>
 #include <algorithm>
+#include <string>
+#include <fstream>
+#include <array>
 #include "Eigen/Dense"
 #include "Eigen/Sparse"
 #include "Eigen/Eigenvalues"
@@ -23,6 +26,13 @@ class ModalAnalysis
     const size_t numEl;  // Number of elements
     const size_t numDof; // Number of degress of freedom
     float omega;         // Angular velocity [rad/s]
+
+    // Copy of the element data, kept for exporting the rotor geometry
+    ElementsMatrix elements;
+
+    // Mounted components (node number, component), kept for exporting
+    std::vector<std::pair<size_t, Disc> > discs;
+    std::vector<std::pair<size_t, std::array<double, 4> > > bearings; // diag(k)
 
     // Global matrices
     Eigen::MatrixXd M;
@@ -51,6 +61,10 @@ class ModalAnalysis
 
     // Solve the generalized EVP: A*phi_i = lambda_i*B*phi_i
     void solve();
+
+    // Writes rotor geometry, mounted components and the first numModes mode
+    // shapes (one per conjugate eigenvalue pair) to a JSON file
+    void exportModes(const std::string& filename, size_t numModes = 8) const;
 
     // Prints summary
     void printInfo() const;
